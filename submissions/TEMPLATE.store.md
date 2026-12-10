@@ -21,11 +21,12 @@ category: app                                # REQUIRED — app | ai-skill | cli
 
 # Optional — logo shown in the store. Use a repo-relative path (the file
 # must exist in this repo) or an https URL. Recommended: PNG/JPG/WebP,
-# at most 1280px on the longest edge.
-logo: submissions/assets/my-project-name/logo.png
+# at most 1280px on the longest edge. Uncomment and point at your file:
+# logo: submissions/assets/my-project-name/logo.png
 
 # Optional — screenshots list. Same image rules as the logo.
-screenshots:
+# Uncomment the block below (replace the key and list together) to add:
+# screenshots:
 #   - submissions/assets/my-project-name/screenshot-1.png
 #   - submissions/assets/my-project-name/screenshot-2.png
 
