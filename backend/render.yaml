@@ -5,6 +5,7 @@ services:
     name: openstore-api
     runtime: node
     plan: free
+    rootDirectory: backend
     buildCommand: npm ci && npm run build
     startCommand: npm start
     healthCheckPath: /api/v1/health
@@ -16,7 +17,7 @@ services:
       - key: STORE_REPO
         sync: false # set manually: your-github-username/OpenStore
       - key: STORE_BRANCH
-        value: main
+        value: master
       - key: DATABASE_URL
         sync: false # set manually: Neon connection string
       - key: GITHUB_TOKEN
