@@ -1,0 +1,23 @@
+# Render Blueprint - deploys the OpenStore API on Render's free tier
+# After creating the repo on GitHub, connect it in Render → New → Blueprint
+services:
+  - type: web
+    name: openstore-api
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 8080
+      - key: STORE_REPO
+        sync: false # set manually: your-github-username/OpenStore
+      - key: STORE_BRANCH
+        value: main
+      - key: DATABASE_URL
+        sync: false # set manually: Neon connection string
+      - key: GITHUB_TOKEN
+        sync: false # set manually: optional but recommended

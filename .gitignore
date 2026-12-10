@@ -1,0 +1,30 @@
+# --- Dependencies / build output ---
+node_modules/
+dist/
+build/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.log
+npm-debug.log*
+
+# --- Environment / secrets ---
+.env
+.env.*
+!.env.example
+
+# --- Editor / OS ---
+.vscode/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# --- Test / coverage artifacts ---
+coverage/
+coverage.json
+lcov.info
+
+# --- Flutter / Dart ---
+# store/.gitignore from `flutter create` covers .dart_tool/ etc.
+# pubspec.lock IS committed: the store is an application, not a library.

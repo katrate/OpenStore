@@ -1,0 +1,53 @@
+# Validates every submission manifest on PRs and pushes.
+# The validator is dependency-free (plain Node, no npm install needed).
+name: validate-submissions
+
+on:
+  pull_request:
+    paths:
+      - "submissions/**"
+      - "schema/**"
+      - "scripts/**"
+      - "docs/examples/**"
+      - ".github/workflows/validate-submissions.yml"
+  push:
+    paths:
+      - "submissions/**"
+      - "schema/**"
+      - "scripts/**"
+      - "docs/examples/**"
+      - ".github/workflows/validate-submissions.yml"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # need base SHA to diff changed files
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate all live submissions
+        run: node scripts/validate-submission.mjs --all
+
+      - name: Validate .store.md files changed outside submissions/
+        # docs/examples/*.store.md are never published, but they must still
+        # parse so the examples in MANIFEST_SPEC stay copy-paste safe.
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE_SHA" ] || echo "$BASE_SHA" | grep -q '^0\{40\}$'; then
+            echo "No base SHA available (new branch) - skipping changed-file check"
+            exit 0
+          fi
+          changed=$(git diff --name-only --diff-filter=ACMR "$BASE_SHA" HEAD -- '*.store.md' | grep -v '^submissions/' || true)
+          if [ -n "$changed" ]; then
+            echo "Validating changed files:"
+            echo "$changed"
+            node scripts/validate-submission.mjs $changed
+          else
+            echo "No non-submission .store.md files changed"
+          fi

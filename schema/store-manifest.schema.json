@@ -1,0 +1,83 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OpenStore submission manifest (frontmatter)",
+  "description": "Schema for the YAML frontmatter of submissions/<slug>.store.md. Full specification: docs/MANIFEST_SPEC.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "github", "category"],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Display name of the project in the store."
+    },
+    "github": {
+      "type": "string",
+      "pattern": "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?$",
+      "description": "Canonical GitHub repository URL, e.g. https://github.com/owner/repo"
+    },
+    "category": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": ["app", "ai-skill", "cli-tool", "tools", "language"]
+        },
+        {
+          "type": "string",
+          "pattern": "^custom:.+",
+          "description": "Custom category, e.g. custom:dataset"
+        }
+      ],
+      "description": "Store category: one of the built-in values or custom:<type>."
+    },
+    "logo": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Logo image: repo-relative path (must exist in the repo, e.g. submissions/assets/<slug>/logo.png) or an https URL."
+    },
+    "screenshots": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Screenshots: repo-relative paths (must exist in the repo) or https URLs."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "description": "One-line description override. Falls back to the GitHub repo description when omitted."
+    },
+    "readme": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Longer readme override (single line in this YAML subset). Falls back to the repo README.md when omitted."
+    },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Free-form search/filter tags."
+    },
+    "author": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Author display name. Falls back to the GitHub repo owner when omitted."
+    },
+    "release": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Platform availability. When omitted, every platform is treated as 'n' (listing-only entry).",
+      "required": ["android", "windows", "mac", "ios", "linux"],
+      "properties": {
+        "android": { "type": "string", "pattern": "^[yn]$", "description": "y = store offers the latest GitHub Release asset for Android; n = not offered." },
+        "windows": { "type": "string", "pattern": "^[yn]$" },
+        "mac": { "type": "string", "pattern": "^[yn]$" },
+        "ios": { "type": "string", "pattern": "^[yn]$", "description": "y = listing shows source/TestFlight only (no direct install asset)." },
+        "linux": { "type": "string", "pattern": "^[yn]$" },
+        "linux_formats": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "enum": ["deb", "rpm", "appimage", "flatpak", "snap", "tar.gz"] },
+          "description": "Package formats published for Linux. Only meaningful when linux: y."
+        }
+      }
+    }
+  }
+}
