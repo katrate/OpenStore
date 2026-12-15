@@ -6,6 +6,7 @@ import { healthRouter } from "./routes/health.js";
 import { indexRouter } from "./routes/index.js";
 import { itemsRouter } from "./routes/items.js";
 import { discoveryRouter } from "./routes/discovery.js";
+import { adminRouter } from "./routes/admin.js";
 import { log } from "./util/logger.js";
 
 /** Build the Express app (exported separately from bootstrap for testing). */
@@ -29,6 +30,7 @@ export function createApp(): Express {
   api.use("/index", indexRouter);
   api.use("/items", itemsRouter);
   api.use("/download", downloadRouter);
+  api.use("/admin", adminRouter);
   // discoveryRouter declares its own /trending, /top-downloads, /new, /category paths
   api.use(discoveryRouter);
 

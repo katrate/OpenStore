@@ -1,6 +1,8 @@
 import { query } from "../db/pool.js";
-import { loadSubmissions } from "./submissions.js";
-import { getLatestRelease, getReadme, getRepo, GitHubError } from "./github.js";
+import { loadSubmissions, loadUpdates, readStoreFile, readUpdateFile } from "./submissions.js";
+import { getLatestRelease, getLatestCommit, getReadme, getRepo, GitHubError } from "./github.js";
+import { parseSubmission } from "../domain/manifest.js";
+import { parseUpdateFile, type UpdateFile } from "../domain/update_file.js";
 import { log } from "../util/logger.js";
 import { env } from "../config.js";
 import type { Submission } from "../domain/types.js";
@@ -13,14 +15,27 @@ export interface ScanSummary {
   errors: Array<{ id: string; error: string }>;
 }
 
+/** Thrown by refreshItem when submissions/<slug>.store.md does not exist. */
+export class ItemNotFoundError extends Error {
+  constructor(id: string) {
+    super(`Item '${id}' not found in submissions/`);
+    this.name = "ItemNotFoundError";
+  }
+}
+
 interface RepoFacts {
   stars: number;
   description: string | null;
   author: string;
 }
 
-/** Fetch everything GitHub knows about one submission. Never throws for expected gaps. */
-export async function gatherFacts(sub: Submission): Promise<{
+/**
+ * Fetch everything GitHub knows about one submission. Never throws for expected gaps.
+ *
+ * Version source: `update?.type === 'new-commit'` → latest commit (short SHA),
+ * otherwise (or no update file) → latest GitHub Release tag.
+ */
+export async function gatherFacts(sub: Submission, update?: UpdateFile): Promise<{
   facts: RepoFacts;
   readme: string | null;
   readmeSource: "manifest" | "repo";
@@ -29,12 +44,28 @@ export async function gatherFacts(sub: Submission): Promise<{
 }> {
   const repo = await getRepo(sub.githubOwner, sub.githubRepo);
 
-  let release: Awaited<ReturnType<typeof getLatestRelease>> = null;
-  try {
-    release = await getLatestRelease(sub.githubOwner, sub.githubRepo);
-  } catch (err) {
-    if (!(err instanceof GitHubError)) throw err;
-    log.warn("Release fetch failed, continuing", { repo: repo.full_name, error: err.message });
+  let latestVersion: string | null = null;
+  let latestReleaseAt: string | null = null;
+
+  if (update?.type === "new-commit") {
+    try {
+      const head = await getLatestCommit(sub.githubOwner, sub.githubRepo);
+      latestVersion = head.shortSha;
+      latestReleaseAt = head.committedAt;
+    } catch (err) {
+      if (!(err instanceof GitHubError)) throw err;
+      log.warn("Commit fetch failed, continuing", { repo: repo.full_name, error: err.message });
+    }
+  } else {
+    let release: Awaited<ReturnType<typeof getLatestRelease>> = null;
+    try {
+      release = await getLatestRelease(sub.githubOwner, sub.githubRepo);
+    } catch (err) {
+      if (!(err instanceof GitHubError)) throw err;
+      log.warn("Release fetch failed, continuing", { repo: repo.full_name, error: err.message });
+    }
+    latestVersion = release?.tag_name ?? null;
+    latestReleaseAt = release?.published_at ?? null;
   }
 
   let readme: string | null = null;
@@ -59,8 +90,8 @@ export async function gatherFacts(sub: Submission): Promise<{
     },
     readme,
     readmeSource,
-    latestVersion: release?.tag_name ?? null,
-    latestReleaseAt: release?.published_at ?? null,
+    latestVersion,
+    latestReleaseAt,
   };
 }
 
@@ -96,8 +127,8 @@ ON CONFLICT (id) DO UPDATE SET
   active            = true,
   last_synced_at    = now()`;
 
-async function upsertItem(sub: Submission): Promise<void> {
-  const { facts, readme, readmeSource, latestVersion, latestReleaseAt } = await gatherFacts(sub);
+async function upsertItem(sub: Submission, update?: UpdateFile): Promise<void> {
+  const { facts, readme, readmeSource, latestVersion, latestReleaseAt } = await gatherFacts(sub, update);
 
   const { id, name, github, githubOwner, githubRepo, category, release } = sub;
   const { stars, description, author } = facts;
@@ -131,6 +162,24 @@ function stripOversized(sub: Submission): Record<string, unknown> {
   return rest;
 }
 
+/**
+ * Apply an update file to a submission, ignoring it when the declared
+ * githubURL doesn't match the manifest (a manifest change must go through a
+ * reviewed PR, never an update file).
+ */
+function reconcileUpdate(sub: Submission, update: UpdateFile | undefined): UpdateFile | undefined {
+  if (!update) return undefined;
+  if (update.githubURL !== sub.github) {
+    log.warn("Update file githubURL does not match the manifest - ignored", {
+      id: sub.id,
+      updateFile: update.githubURL,
+      manifest: sub.github,
+    });
+    return undefined;
+  }
+  return update;
+}
+
 let running = false;
 
 /** Full scan: parse all submissions, sync GitHub facts, deactivate removed ones. */
@@ -148,10 +197,14 @@ export async function runScan(): Promise<ScanSummary> {
     summary.errors.push(...errors.map((e) => ({ id: e.filename, error: e.error })));
     summary.failed += errors.length;
 
+    const { updates, errors: updateErrors } = await loadUpdates();
+    summary.errors.push(...updateErrors.map((e) => ({ id: e.filename, error: e.error })));
+
     for (const sub of submissions) {
       summary.scanned += 1;
       try {
-        await upsertItem(sub);
+        const update = reconcileUpdate(sub, updates.get(sub.id));
+        await upsertItem(sub, update);
         summary.updated += 1;
       } catch (err) {
         summary.failed += 1;
@@ -184,6 +237,59 @@ export async function runScan(): Promise<ScanSummary> {
   } finally {
     running = false;
   }
+}
+
+/**
+ * Instant refresh of ONE listing: reads just `<slug>.store.md` and its
+ * optional `<slug>.update.yaml` (1-2 raw fetches, no directory listing),
+ * then upserts. Used by POST /api/v1/admin/scan {id} when a `.update.yaml`
+ * PR merges. Throws ItemNotFoundError when the listing doesn't exist.
+ */
+export async function refreshItem(id: string): Promise<ScanSummary> {
+  const summary: ScanSummary = { scanned: 0, updated: 0, failed: 0, deactivated: 0, errors: [] };
+  const startedAt = Date.now();
+
+  const storeText = await readStoreFile(id);
+  if (storeText === null) throw new ItemNotFoundError(id);
+  summary.scanned = 1;
+
+  let sub: Submission;
+  try {
+    sub = parseSubmission(`${id}.store.md`, storeText);
+  } catch (err) {
+    summary.failed = 1;
+    summary.errors.push({ id, error: err instanceof Error ? err.message : String(err) });
+    log.error("Refresh failed: manifest invalid", { id, error: summary.errors[0]?.error });
+    return summary;
+  }
+
+  let update: UpdateFile | undefined;
+  const updateText = await readUpdateFile(id);
+  if (updateText !== null) {
+    try {
+      update = reconcileUpdate(sub, parseUpdateFile(`${id}.update.yaml`, updateText));
+    } catch (err) {
+      // A broken update file must not block the refresh — fall back to the
+      // default version source (GitHub Release).
+      log.warn("Update file invalid - refreshing with default version source", {
+        id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  try {
+    await upsertItem(sub, update);
+    summary.updated = 1;
+  } catch (err) {
+    summary.failed = 1;
+    const message = err instanceof Error ? err.message : String(err);
+    summary.errors.push({ id, error: message });
+    log.error("Refresh failed", { id, error: message });
+  }
+
+  log.info("Item refresh complete", { ms: Date.now() - startedAt, id, ...summary });
+  return summary;
 }
 
 /** Kick off the hourly loop (immediate first run, then every SCAN_INTERVAL_MS). */

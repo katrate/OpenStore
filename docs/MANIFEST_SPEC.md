@@ -147,20 +147,21 @@ repository's README.
 
 ```
 PR merged → GitHub repo updated
-   ↓  (store backend scans hourly)
+   ↓  (GitHub Action pings the API on every merge)
 scanner reads submissions/*.store.md
    → validates (same rules as CI)
    → fetches stars, description, README, latest release from GitHub
    → publishes to the store index
-   ↓  (within ~1 hour, or immediately if you ping the maintainer)
+   ↓  (within seconds; an hourly scan acts as a fallback)
 Your project appears in the store with fresh data
 ```
 
 - **Update your listing** = edit the file → new PR → merged → next scan.
 - **Remove it** = delete the file → new PR → the listing goes dark (its
   download history is kept).
-- **Release updates** need no PR at all: publish a new GitHub Release and the
-  store's Install/Update buttons pick it up on the next scan.
+- **Release updates** need no listing PR: publish a new GitHub Release and the
+  store picks it up on the next scan — or push a `<slug>.update.yaml` PR to
+  trigger an instant refresh (see section 9).
 
 ## 6. Validation
 
@@ -232,7 +233,42 @@ in sync — change them together:
 4. `linux: y` without `linux_formats` = CI warning, backend accepts.
 5. Backend skips non-listing files in `submissions/` via
    `isStoreFile()` (currently: `TEMPLATE.store.md`).
-6. Slug regex identical in three places: schema, `scripts/validate-submission.mjs`,
-   `backend/src/domain/manifest.ts` (`ID_RE`).
+6. Slug regex identical in four places: schema, `scripts/validate-submission.mjs`,
+   `backend/src/domain/manifest.ts` (`ID_RE`) and
+   `backend/src/domain/update_file.ts` (`ID_RE`).
 7. Relative asset paths resolve to
    `https://raw.githubusercontent.com/<STORE_REPO>/<branch>/<path>`.
+
+## 9. Update files (`<slug>.update.yaml`)
+
+A second, much smaller file type that triggers an **instant refresh** of one
+existing listing:
+
+```yaml
+# submissions/<slug>.update.yaml
+githubURL: https://github.com/owner/repo
+type: new-release   # or: new-commit
+```
+
+| Field | Rules |
+|---|---|
+| filename | exactly `<slug>.update.yaml`, slug = same rules as section 1 |
+| `githubURL` | required, full `https://github.com/owner/repo` URL, **must equal** the listing's `github` |
+| `type` | required, `new-release` (latest GitHub Release tag) or `new-commit` (latest commit short SHA) |
+
+Behavior:
+
+- PRs touching **only** `.update.yaml` files are validated by CI and then
+  **merged automatically** (`.github/workflows/auto-merge-update.yml`), with no
+  maintainer review.
+- After the merge the workflow calls `POST /api/v1/admin/scan {"id": "<slug>"}`
+  (Bearer `ADMIN_TOKEN` = repo secret `SCAN_TOKEN`), which refreshes just that
+  one item — 1–2 raw fetches instead of a full scan.
+- The hourly full scan honors update files too: `type: new-commit` items keep
+  their version sourced from the default branch's HEAD commit.
+- An update file can never create a listing (the matching `<slug>.store.md`
+  must already exist) and can never repoint one (`githubURL` mismatch = CI
+  failure, runtime ignore).
+
+Contract mirrors: `scripts/validate-submission.mjs` (`validateUpdateFile`) ↔
+`backend/src/domain/update_file.ts` (`parseUpdateFile`) — change both together.

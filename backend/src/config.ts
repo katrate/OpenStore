@@ -8,6 +8,8 @@ const envSchema = z.object({
   STORE_REPO: z.string().default(""),
   STORE_BRANCH: z.string().default("main"),
   GITHUB_TOKEN: z.string().optional(),
+  /** Shared secret for POST /api/v1/admin/scan; empty string disables the route. */
+  ADMIN_TOKEN: z.string().default(""),
   SUBMISSIONS_DIR: z.string().optional(),
   PORT: z.coerce.number().int().positive().default(8080),
   SCAN_INTERVAL_MS: z.coerce.number().int().positive().default(3_600_000),

@@ -112,8 +112,7 @@ export async function getLatestRelease(owner: string, repo: string): Promise<Rel
 /**
  * README as raw markdown (GitHub renders it for us client-side).
  * Uses the raw media type so we get text, not JSON.
- */
-export async function getReadme(owner: string, repo: string): Promise<string | null> {
+ */export async function getReadme(owner: string, repo: string): Promise<string | null> {
   const key = `readme:${owner}/${repo}`;
   const cached = cacheGet<string>(key);
   if (cached !== undefined) return cached;
@@ -135,6 +134,45 @@ export async function getReadme(owner: string, repo: string): Promise<string | n
   const text = await res.text();
   cacheSet(key, text, 30 * 60_000);
   return text;
+}
+
+export interface LatestCommit {
+  sha: string;
+  shortSha: string;
+  committedAt: string;
+}
+
+interface CommitPayload {
+  sha: string;
+  commit: {
+    committer: { date: string } | null;
+    author: { date: string } | null;
+  };
+}
+
+/**
+ * Latest commit on the default branch — version source for update files with
+ * `type: new-commit` (projects that don't publish GitHub Releases).
+ * Returns the short SHA (7 chars) + commit date. TTL 10 min.
+ */
+export async function getLatestCommit(owner: string, repo: string): Promise<LatestCommit> {
+  const key = `commit:${owner}/${repo}`;
+  const cached = cacheGet<LatestCommit>(key);
+  if (cached) return cached;
+
+  const commits = await apiFetch<CommitPayload[]>(`/repos/${owner}/${repo}/commits`);
+  const head = commits[0];
+  if (!head) throw new GitHubError("Repository has no commits", 409);
+  const date = head.commit.committer?.date ?? head.commit.author?.date;
+  if (!date) throw new GitHubError("Latest commit has no timestamp", 502);
+
+  const result: LatestCommit = {
+    sha: head.sha,
+    shortSha: head.sha.slice(0, 7),
+    committedAt: date,
+  };
+  cacheSet(key, result, 10 * 60_000);
+  return result;
 }
 
 /** Test helper: wipe the in-memory cache. */

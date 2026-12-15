@@ -21,4 +21,6 @@ services:
       - key: DATABASE_URL
         sync: false # set manually: Neon connection string
       - key: GITHUB_TOKEN
-        sync: false # set manually: optional but recommended
+        sync: false # set manually: optional but recommended (GitHub API rate limit)
+      - key: ADMIN_TOKEN
+        sync: false # set manually: random secret, same value as GitHub Actions secret SCAN_TOKEN
