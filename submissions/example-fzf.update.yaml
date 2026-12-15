@@ -1,4 +1,5 @@
 # Instant refresh trigger for the example-fzf listing.
+# When this file changes on master, CI auto-merges the PR and the store
+# refetches the latest release of this repo within seconds.
 githubURL: https://github.com/junegunn/fzf
 type: new-release
-
