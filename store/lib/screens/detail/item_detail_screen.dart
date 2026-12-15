@@ -4,9 +4,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../config/app_config.dart';
 import '../../models/item_detail.dart';
 import '../../models/listing_item.dart';
-import '../../models/store_category.dart';
 import '../../services/platform_info.dart';
 import '../../state/installed_items_controller.dart';
 import '../../state/store_controller.dart';
@@ -16,6 +16,7 @@ import '../../widgets/offline_banner.dart';
 import 'detail_header.dart';
 import 'detail_tabs.dart';
 import 'folder_picker_sheet.dart';
+import 'install_action_resolver.dart';
 
 /// Opens the detail page for [item].
 Future<void> openItemDetail(BuildContext context, ListingItem item) {
@@ -120,63 +121,18 @@ class _ItemDetailScreenState extends State<ItemDetailScreen>
   InstalledItemsController get _installed =>
       context.read<InstalledItemsController>();
 
-  InstallAction _resolveAction(ItemDetail detail) {
-    final InstalledEntry? entry = _installed.entryFor(detail.id);
-    final String platform = PlatformInfo.current;
-
-    if (entry != null) {
-      if (entry.hasUpdate) {
-        return InstallAction(
-          label: StoreCategories.isSyncable(detail.category)
-              ? 'Sync update'
-              : 'Update',
-          icon: Icons.system_update_alt_rounded,
-          target: StoreCategories.isSyncable(detail.category)
-              ? InstallTarget.sync
-              : InstallTarget.download,
-          phase: InstallPhase.updateAvailable,
-        );
-      }
-      return const InstallAction(
-        label: 'Installed',
-        icon: Icons.check_circle_rounded,
-        target: InstallTarget.none,
-        phase: InstallPhase.installed,
-      );
-    }
-
-    if (platform == 'ios') {
-      return const InstallAction(
-        label: 'View on GitHub',
-        icon: Icons.open_in_new_rounded,
-        target: InstallTarget.openGithub,
-      );
-    }
-    if (StoreCategories.isSyncable(detail.category)) {
-      return InstallAction(
-        label: 'Sync',
-        icon: Icons.sync_rounded,
-        target: InstallTarget.sync,
-      );
-    }
-    if (!detail.release.supports(platform)) {
-      return const InstallAction(
-        label: 'View on GitHub',
-        icon: Icons.open_in_new_rounded,
-        target: InstallTarget.openGithub,
-      );
-    }
-    return const InstallAction(
-      label: 'Install',
-      icon: Icons.download_rounded,
-      target: InstallTarget.download,
-    );
-  }
+  InstallAction _resolveAction(ItemDetail detail) => resolveInstallAction(
+    detail: detail,
+    platform: PlatformInfo.current,
+    entry: _installed.entryFor(detail.id),
+  );
 
   void _onPrimaryPressed(InstallAction action) {
     switch (action.target) {
       case InstallTarget.download:
         _startInstall();
+      case InstallTarget.downloadSource:
+        _downloadSource();
       case InstallTarget.sync:
         _chooseFolder();
       case InstallTarget.openGithub:
@@ -267,6 +223,35 @@ class _ItemDetailScreenState extends State<ItemDetailScreen>
       if (!launched && mounted) _snack('Could not open $url');
     } catch (_) {
       if (mounted) _snack('Could not open $url');
+    }
+  }
+
+  /// Source-code ZIP download: opens `GET /items/:id/source.zip`, which
+  /// redirects to GitHub's archive of the default branch (like cloning).
+  Future<void> _downloadSource() async {
+    final ItemDetail? detail = _displayDetail;
+    if (detail == null) return;
+    final Uri uri = Uri.parse(
+      '${AppConfig.baseUrl}${AppConfig.sourceZipEndpoint(detail.id)}',
+    );
+    try {
+      final bool launched = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!mounted) return;
+      if (!launched) {
+        _snack('Could not start the download');
+        return;
+      }
+      await context.read<StoreController>().trackDownload(
+        itemId: detail.id,
+        platform: PlatformInfo.current,
+        version: detail.latestVersion,
+      );
+      if (mounted) _snack('Downloading ${detail.name} source…');
+    } catch (_) {
+      if (mounted) _snack('Could not start the download');
     }
   }
 

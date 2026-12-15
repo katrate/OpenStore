@@ -36,6 +36,9 @@ abstract final class AppConfig {
   static const String healthEndpoint = '/health';
 
   static String itemEndpoint(String id) => '/items/$id';
+
+  /// Redirects to GitHub's source-code archive for [id] (HEAD.zip).
+  static String sourceZipEndpoint(String id) => '/items/$id/source.zip';
   static String categoryEndpoint(String category) => '/category/$category';
   static const String downloadEndpoint = '/download';
 }

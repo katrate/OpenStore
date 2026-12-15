@@ -19,7 +19,7 @@ enum InstallPhase {
 ///
 /// - sync-type items (`ai-skill`) → "Sync" into a chosen folder
 /// - iOS → "View on GitHub" (never claims an IPA install)
-/// - items without a release for this platform → "View on GitHub"
+/// - items without a release for this platform → "Download source" (GitHub ZIP)
 /// - otherwise → "Install" / "Update" / "Installed"
 class InstallAction {
   const InstallAction({
@@ -40,6 +40,9 @@ enum InstallTarget {
   download,
   sync,
   openGithub,
+
+  /// Download the repository's source-code ZIP (no runnable release here).
+  downloadSource,
   none,
 }
 
