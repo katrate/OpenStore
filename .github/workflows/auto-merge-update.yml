@@ -1,0 +1,119 @@
+# Auto-merges update-only PRs: a PR that changes nothing but
+# submissions/<slug>.update.yaml files is validated and merged without human
+# review, then the API is pinged for an instant per-item refresh so the new
+# version appears in the store within seconds.
+#
+# Security: runs via pull_request_target (base-repo context → write token and
+# secrets for fork PRs), but repository code is only executed after the guard
+# proves the PR touches nothing but update data files — scripts/, workflows/
+# etc. are therefore always the base branch's own code.
+name: auto-merge-update
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "submissions/**"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    runs-on: ubuntu-latest
+    steps:
+      # Fetch the exact commit the event describes (never a later push).
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Guard - only submissions/*.update.yaml may change
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          set -euo pipefail
+          skip=false
+          reason=""
+          if [ "$IS_DRAFT" = "true" ]; then skip=true; reason="draft PR"; fi
+          git fetch --no-tags origin master
+          changed=$(git diff --name-only origin/master...HEAD || true)
+          echo "Changed files vs master:"
+          echo "$changed"
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              submissions/*.update.yaml) ;;
+              *) skip=true; reason="PR touches $f" ;;
+            esac
+          done <<< "$changed"
+          # Never merge a PR whose head moved since this event fired.
+          if [ "$skip" = "false" ]; then
+            current=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json headRefOid --jq .headRefOid)
+            if [ "$current" != "$HEAD_SHA" ]; then
+              skip=true
+              reason="PR head moved to $current - a new run will handle it"
+            fi
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          echo "guard: skip=$skip ${reason:+($reason)}"
+
+      - name: Validate changed update files
+        if: steps.guard.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          files=$(git diff --name-only origin/master...HEAD | grep '\.update\.yaml$' || true)
+          existing=()
+          while IFS= read -r f; do
+            [ -n "$f" ] && [ -f "$f" ] && existing+=("$f")
+          done <<< "$files"
+          if [ ${#existing[@]} -eq 0 ]; then
+            echo "No update files left in the PR (deletion only) - nothing to validate."
+            exit 0
+          fi
+          node scripts/validate-submission.mjs "${existing[@]}"
+
+      - name: Merge the PR
+        if: steps.guard.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr merge "$PR_NUMBER" --merge --repo "$REPO"
+
+      - name: Instant refresh of the updated listings
+        if: steps.guard.outputs.skip == 'false'
+        env:
+          SCAN_TOKEN: ${{ secrets.SCAN_TOKEN }}
+          API_URL: https://openstore-zqe6.onrender.com/api/v1/admin/scan
+        run: |
+          set -euo pipefail
+          if [ -z "$SCAN_TOKEN" ]; then
+            echo "SCAN_TOKEN secret not set - skipping instant refresh (hourly scan will pick it up)."
+            exit 0
+          fi
+          files=$(git diff --name-only origin/master...HEAD | grep '\.update\.yaml$' || true)
+          while IFS= read -r f; do
+            [ -n "$f" ] && [ -f "$f" ] || continue
+            slug=$(basename "$f" .update.yaml)
+            echo "Refreshing $slug ..."
+            curl --fail --silent --show-error \
+              --max-time 180 --retry 2 --retry-delay 15 --retry-all-errors \
+              -X POST \
+              -H "Authorization: Bearer $SCAN_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d "{\"id\":\"$slug\"}" \
+              "$API_URL"
+            echo
+          done <<< "$files"
+          echo "Refresh triggered."

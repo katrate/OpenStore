@@ -1,0 +1,30 @@
+# Triggers an immediate store scan after a submission merges, so new listings
+# appear in the app within seconds instead of waiting for the hourly scan.
+# Requires repository secret SCAN_TOKEN (same value as the API's ADMIN_TOKEN).
+name: trigger-store-scan
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "submissions/**"
+  workflow_dispatch: {}
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger immediate scan on the API
+        env:
+          SCAN_TOKEN: ${{ secrets.SCAN_TOKEN }}
+        run: |
+          if [ -z "$SCAN_TOKEN" ]; then
+            echo "SCAN_TOKEN secret not set yet - skipping trigger."
+            exit 0
+          fi
+          curl --fail --silent --show-error \
+            --max-time 180 --retry 2 --retry-delay 15 --retry-all-errors \
+            -X POST \
+            -H "Authorization: Bearer $SCAN_TOKEN" \
+            https://openstore-zqe6.onrender.com/api/v1/admin/scan
+          echo "Scan triggered."

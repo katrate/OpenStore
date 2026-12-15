@@ -78,9 +78,39 @@ Full field reference: [`docs/MANIFEST_SPEC.md`](../docs/MANIFEST_SPEC.md).
 
 ## Step 5 — You're live
 
-Once merged, the store's hourly scan picks up your file, pulls stars,
-description, README and your latest GitHub Release from your repo, and
-publishes the listing. Check back in the store within the hour.
+Once merged, a GitHub Action pings the store API and a scan runs on the spot:
+stars, description, README and your latest GitHub Release are pulled from your
+repo and the listing appears within seconds. (An hourly background scan acts as
+a fallback.)
+
+---
+
+## Publishing a new version — instantly
+
+Push one tiny file, `submissions/<your-slug>.update.yaml` (same slug as your
+listing), through the usual fork → PR flow:
+
+```yaml
+githubURL: https://github.com/your-username/your-repo
+type: new-release
+```
+
+- `type: new-release` → the store picks up your latest **GitHub Release** tag
+  (apps and downloadable software).
+- `type: new-commit` → the store tracks your latest **commit** (skills, docs
+  and anything without releases).
+
+PRs that contain only `.update.yaml` files are **merged automatically** once CI
+passes — no maintainer wait — and the store refetches your repo **within
+seconds**.
+
+CI rejects the PR if:
+
+- the filename isn't exactly `<your-slug>.update.yaml`
+- `githubURL` doesn't match your listing's `github` (an update file can never
+  repoint a listing at a different repository)
+- `<your-slug>.store.md` doesn't exist yet — new projects still go through the
+  normal reviewed PR
 
 ---
 
@@ -89,7 +119,7 @@ publishes the listing. Check back in the store within the hour.
 | You want to… | Do this |
 |---|---|
 | Change name/description/screenshots | Edit your `.store.md` in the fork (pencil icon) → **Propose changes** → new PR |
-| Publish a new app version | Create a **GitHub Release** in your repo — no PR needed, the store's Install/Update buttons pick it up on the next scan |
+| Publish a new app version | Create a **GitHub Release**, then push a `<slug>.update.yaml` PR — auto-merged, store updated in seconds (without the file, the next hourly scan picks it up too) |
 | Add a logo/screenshots | Commit images under `submissions/assets/<slug>/` in your fork, reference them in the manifest, PR as usual |
 | Remove your project | Delete your `.store.md` → PR |
 

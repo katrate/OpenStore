@@ -28,9 +28,15 @@ const SCHEMA_PATH = path.join(ROOT, 'schema', 'store-manifest.schema.json');
 const SUBMISSIONS_DIR = path.join(ROOT, 'submissions');
 
 const ID_EXT = '.store.md';
+const UPDATE_EXT = '.update.yaml';
 const TEMPLATE_FILE = 'TEMPLATE.store.md'; // doc-only file: frontmatter validated, filename slug rule skipped
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp)$/i;
+
+// `<slug>.update.yaml` contract — keep in sync with backend/src/domain/update_file.ts
+const UPDATE_TYPES = ['new-release', 'new-commit'];
+const UPDATE_FIELDS = new Set(['githubURL', 'type']);
+const GITHUB_URL_RE = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/?$/;
 
 // ---------------------------------------------------------------------------
 // YAML subset parser
@@ -188,6 +194,16 @@ function parseFrontmatter(text) {
 
   const fmLines = lines.slice(i, end);
   const body = lines.slice(end + 1).join('\n');
+  const parsed = parseYamlLines(fmLines, i + 1);
+  return { ...parsed, body };
+}
+
+/**
+ * Parse a block of `key: value` YAML lines (no --- fences) into a plain object.
+ * `firstLineNo` is the 1-based line number of fmLines[0] in its source file.
+ * Returns { ok, data, errors }.
+ */
+function parseYamlLines(fmLines, firstLineNo) {
   const errors = [];
   const data = {};
 
@@ -198,7 +214,7 @@ function parseFrontmatter(text) {
 
   for (let k = 0; k < fmLines.length; k++) {
     const raw = fmLines[k];
-    const lineNo = i + k + 1; // 1-based line number in the file
+    const lineNo = firstLineNo + k; // 1-based line number in the file
     const trimmed = raw.trim();
     if (trimmed === '' || trimmed.startsWith('#')) continue;
 
@@ -301,7 +317,7 @@ function parseFrontmatter(text) {
 
   if (pendingKey !== null) data[pendingKey] = null; // file ended with an empty block
 
-  return { ok: errors.length === 0, data, body, errors };
+  return { ok: errors.length === 0, data, errors };
 }
 
 // ---------------------------------------------------------------------------
@@ -486,6 +502,105 @@ function validateFile(absPath, schema) {
   return result;
 }
 
+/**
+ * Validate a `<slug>.update.yaml` instant-refresh file.
+ *
+ * Rules (mirrored by backend/src/domain/update_file.ts):
+ *   - filename is `<slug>.update.yaml` with a valid slug
+ *   - exactly two fields: githubURL + type (type ∈ UPDATE_TYPES)
+ *   - `<slug>.store.md` exists (update files only refresh existing listings)
+ *   - githubURL equals the listing's `github` (an update file can never
+ *     repoint a listing at a different repository)
+ */
+function validateUpdateFile(absPath) {
+  const display = toDisplayPath(absPath);
+  const result = { file: display, id: null, slug: null, status: 'pass', errors: [], warnings: [] };
+  const { errors } = result;
+
+  if (!existsSync(absPath)) {
+    errors.push('file not found');
+    result.status = 'fail';
+    return result;
+  }
+  const base = path.basename(absPath);
+  if (!base.toLowerCase().endsWith(UPDATE_EXT)) {
+    errors.push(`not an update file — expected a name like <slug>${UPDATE_EXT} (got "${base}")`);
+    result.status = 'fail';
+    return result;
+  }
+
+  const slug = base.slice(0, -UPDATE_EXT.length);
+  result.id = slug;
+  if (!SLUG_RE.test(slug)) {
+    errors.push(
+      `invalid filename "${base}" — slug must be lowercase letters, digits and single hyphens (e.g. my-app${UPDATE_EXT}); got "${slug}"`
+    );
+    result.status = 'fail';
+    return result;
+  }
+  result.slug = slug;
+
+  let text;
+  try {
+    text = readFileSync(absPath, 'utf8');
+  } catch (err) {
+    errors.push(`cannot read file: ${err.message}`);
+    result.status = 'fail';
+    return result;
+  }
+
+  const parsed = parseYamlLines(text.replace(/^\uFEFF/, '').split(/\r?\n/), 1);
+  if (!parsed.ok) {
+    errors.push(...parsed.errors.map((e) => `yaml: ${e}`));
+    result.status = 'fail';
+    return result;
+  }
+  const data = parsed.data;
+
+  const githubURL = data.githubURL;
+  let normalizedGithub = null;
+  if (typeof githubURL !== 'string' || githubURL.trim() === '') {
+    errors.push('missing required field "githubURL"');
+  } else if (!GITHUB_URL_RE.test(githubURL.trim().replace(/\/+$/, ''))) {
+    errors.push(
+      `githubURL: "${githubURL}" must be a full repository URL like https://github.com/owner/repo`
+    );
+  } else {
+    normalizedGithub = githubURL.trim().replace(/\/+$/, '');
+  }
+
+  const type = data.type;
+  if (typeof type !== 'string' || !UPDATE_TYPES.includes(type.trim())) {
+    errors.push(`type: ${JSON.stringify(type)} must be one of ${JSON.stringify(UPDATE_TYPES)}`);
+  }
+
+  for (const key of Object.keys(data)) {
+    if (!UPDATE_FIELDS.has(key)) errors.push(`unknown field "${key}" — allowed: githubURL, type`);
+  }
+
+  // Cross-check against the listing this file claims to refresh.
+  const manifestPath = path.join(path.dirname(absPath), `${slug}.store.md`);
+  if (!existsSync(manifestPath)) {
+    errors.push(
+      `no matching listing — submissions/${slug}.store.md does not exist (update files can only refresh an existing listing; add the listing via a normal PR first)`
+    );
+  } else if (normalizedGithub !== null) {
+    const manifestText = readFileSync(manifestPath, 'utf8');
+    const fm = parseFrontmatter(manifestText);
+    if (fm.ok && typeof fm.data.github === 'string') {
+      const manifestGithub = fm.data.github.trim().replace(/\/+$/, '');
+      if (manifestGithub !== normalizedGithub) {
+        errors.push(
+          `githubURL: "${normalizedGithub}" does not match the listing's github "${manifestGithub}" — an update file can never repoint a listing at a different repository`
+        );
+      }
+    }
+  }
+
+  result.status = errors.length === 0 ? 'pass' : 'fail';
+  return result;
+}
+
 // ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
@@ -495,10 +610,10 @@ function printUsage(stream) {
     [
       'Usage:',
       '  node scripts/validate-submission.mjs --all [--json]',
-      '  node scripts/validate-submission.mjs <file.store.md> [more ...] [--json]',
+      '  node scripts/validate-submission.mjs <file.store.md|file.update.yaml> [more ...] [--json]',
       '',
       'Options:',
-      '  --all       Validate every submissions/*.store.md file',
+      '  --all       Validate every submissions/*.store.md and submissions/*.update.yaml file',
       '  --json      Print machine-readable JSON instead of text',
       '  -h, --help  Show this help',
       '',
@@ -572,18 +687,22 @@ function main() {
       process.exit(2);
     }
     targets = readdirSync(SUBMISSIONS_DIR)
-      .filter((f) => f.endsWith(ID_EXT))
+      .filter((f) => f.endsWith(ID_EXT) || f.toLowerCase().endsWith(UPDATE_EXT))
       .sort()
       .map((f) => path.join(SUBMISSIONS_DIR, f));
     if (targets.length === 0) {
-      process.stderr.write(`error: no *${ID_EXT} files found in submissions/\n`);
+      process.stderr.write(`error: no *${ID_EXT} or *${UPDATE_EXT} files found in submissions/\n`);
       process.exit(1);
     }
   } else {
     targets = args.files.map((f) => path.resolve(process.cwd(), f));
   }
 
-  const results = targets.map((t) => validateFile(t, schema));
+  const results = targets.map((t) =>
+    path.basename(t).toLowerCase().endsWith(UPDATE_EXT)
+      ? validateUpdateFile(t)
+      : validateFile(t, schema)
+  );
   const failed = results.filter((r) => r.status === 'fail').length;
 
   if (args.json) {
